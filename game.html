@@ -1,0 +1,789 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ORBIT DODGE</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+    html, body {
+      width: 100%;
+      height: 100%;
+      background: radial-gradient(circle at 50% 35%, #0f172a 0%, #050811 70%, #020308 100%);
+      color: #e2e8f0;
+      font-family: "DejaVu Sans", system-ui, -apple-system, sans-serif;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+      user-select: none;
+    }
+    .game-wrap {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 12px;
+      padding: 16px;
+    }
+    .game-title {
+      font-size: 28px;
+      font-weight: 800;
+      letter-spacing: 0.22em;
+      color: #38bdf8;
+      text-shadow: 0 0 18px rgba(56, 189, 248, 0.55);
+    }
+    canvas {
+      display: block;
+      width: 960px;
+      height: 540px;
+      max-width: 96vw;
+      max-height: 78vh;
+      border-radius: 12px;
+      border: 1px solid rgba(56, 189, 248, 0.35);
+      box-shadow: 0 0 40px rgba(14, 165, 233, 0.18), 0 20px 50px rgba(0, 0, 0, 0.75);
+      background: #040712;
+      cursor: crosshair;
+      touch-action: none;
+    }
+    .controls-hint {
+      font-size: 13px;
+      letter-spacing: 0.06em;
+      color: #94a3b8;
+      text-align: center;
+    }
+    .controls-hint span {
+      color: #cbd5e1;
+      font-weight: 600;
+    }
+  </style>
+</head>
+<body>
+  <div class="game-wrap">
+    <h1 class="game-title">ORBIT DODGE</h1>
+    <canvas id="gameCanvas" width="960" height="540"></canvas>
+    <p class="controls-hint">
+      <span>Controls:</span> Arrow Keys / WASD, Mouse Move, or Touch Drag &bull; <span>SPACE</span> or <span>Click</span> to Start / Restart
+    </p>
+  </div>
+  <script>
+    document.addEventListener("DOMContentLoaded", function () {
+      const canvas = document.getElementById("gameCanvas");
+      const ctx = canvas.getContext("2d");
+      const W = canvas.width;
+      const H = canvas.height;
+
+      const params = new URLSearchParams(window.location.search);
+      const isDemo = params.get("demo") === "1";
+
+      function mulberry32(seed) {
+        let a = seed >>> 0;
+        return function () {
+          a = (a + 0x6d2b79f5) | 0;
+          let t = Math.imul(a ^ (a >>> 15), 1 | a);
+          t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+          return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+        };
+      }
+
+      let rng = mulberry32(20261202);
+      function rand() {
+        return isDemo ? rng() : Math.random();
+      }
+      function randRange(min, max) {
+        return min + rand() * (max - min);
+      }
+
+      const STATE_START = "start";
+      const STATE_PLAY = "play";
+      const STATE_OVER = "over";
+
+      let gameState = STATE_START;
+      let score = 0;
+      let lives = 3;
+      let elapsed = 0;
+      let orbTimer = 0;
+      let asteroidTimer = 0;
+      let invulnTimer = 0;
+      let redFlash = 0;
+      let shakeTime = 0;
+      let shakeIntensity = 0;
+      let lastTimestamp = 0;
+      let pointerActive = false;
+      let pointerX = W * 0.5;
+      let pointerY = H * 0.5;
+      const keys = Object.create(null);
+
+      const ship = {
+        x: W * 0.5,
+        y: H * 0.55,
+        vx: 0,
+        vy: 0,
+        angle: -Math.PI / 2,
+        radius: 14,
+        trail: []
+      };
+
+      let orbs = [];
+      let asteroids = [];
+      let popups = [];
+      let particles = [];
+      let stars = [];
+
+      function initStars() {
+        stars = [];
+        for (let i = 0; i < 85; i++) {
+          stars.push({
+            x: randRange(0, W),
+            y: randRange(0, H),
+            r: randRange(0.7, 2.0),
+            speed: randRange(8, 28),
+            alpha: randRange(0.25, 0.85)
+          });
+        }
+      }
+
+      function spawnOrb(initial) {
+        const r = 11;
+        const speedMult = 1 + Math.min(elapsed * 0.022, 1.4);
+        const edge = Math.floor(rand() * 4);
+        let x, y, vx, vy;
+        if (initial) {
+          x = randRange(80, W - 80);
+          y = randRange(70, H - 70);
+          const a = randRange(0, Math.PI * 2);
+          const sp = randRange(45, 75) * speedMult;
+          vx = Math.cos(a) * sp;
+          vy = Math.sin(a) * sp;
+        } else if (edge === 0) {
+          x = -r * 2;
+          y = randRange(55, H - 55);
+          vx = randRange(65, 115) * speedMult;
+          vy = randRange(-35, 35) * speedMult;
+        } else if (edge === 1) {
+          x = W + r * 2;
+          y = randRange(55, H - 55);
+          vx = -randRange(65, 115) * speedMult;
+          vy = randRange(-35, 35) * speedMult;
+        } else if (edge === 2) {
+          x = randRange(60, W - 60);
+          y = -r * 2;
+          vx = randRange(-40, 40) * speedMult;
+          vy = randRange(55, 95) * speedMult;
+        } else {
+          x = randRange(60, W - 60);
+          y = H + r * 2;
+          vx = randRange(-40, 40) * speedMult;
+          vy = -randRange(55, 95) * speedMult;
+        }
+        orbs.push({ x, y, vx, vy, r, pulse: randRange(0, Math.PI * 2) });
+      }
+
+      function spawnAsteroid() {
+        const r = randRange(18, 34);
+        const speedMult = 1 + Math.min(elapsed * 0.028, 1.65);
+        const side = Math.floor(rand() * 4);
+        let x, y;
+        if (side === 0) {
+          x = -r * 2;
+          y = randRange(30, H - 30);
+        } else if (side === 1) {
+          x = W + r * 2;
+          y = randRange(30, H - 30);
+        } else if (side === 2) {
+          x = randRange(30, W - 30);
+          y = -r * 2;
+        } else {
+          x = randRange(30, W - 30);
+          y = H + r * 2;
+        }
+        const targetX = randRange(W * 0.2, W * 0.8);
+        const targetY = randRange(H * 0.2, H * 0.8);
+        const ang = Math.atan2(targetY - y, targetX - x) + randRange(-0.28, 0.28);
+        const spd = randRange(85, 145) * speedMult;
+        const numVerts = Math.floor(randRange(7, 11));
+        const verts = [];
+        for (let i = 0; i < numVerts; i++) {
+          const a = (i / numVerts) * Math.PI * 2;
+          const dist = r * randRange(0.76, 1.12);
+          verts.push({ x: Math.cos(a) * dist, y: Math.sin(a) * dist });
+        }
+        const craters = [];
+        const craterCount = Math.floor(randRange(2, 5));
+        for (let i = 0; i < craterCount; i++) {
+          const ca = randRange(0, Math.PI * 2);
+          const cd = randRange(0.15, 0.5) * r;
+          craters.push({
+            x: Math.cos(ca) * cd,
+            y: Math.sin(ca) * cd,
+            r: randRange(0.14, 0.25) * r
+          });
+        }
+        asteroids.push({
+          x,
+          y,
+          vx: Math.cos(ang) * spd,
+          vy: Math.sin(ang) * spd,
+          r,
+          rot: randRange(0, Math.PI * 2),
+          rotSpeed: randRange(-1.6, 1.6),
+          verts,
+          craters
+        });
+      }
+
+      function resetGame() {
+        rng = mulberry32(20261202);
+        score = 0;
+        lives = 3;
+        elapsed = 0;
+        orbTimer = 0.2;
+        asteroidTimer = 0.5;
+        invulnTimer = 0;
+        redFlash = 0;
+        shakeTime = 0;
+        shakeIntensity = 0;
+        ship.x = W * 0.5;
+        ship.y = H * 0.55;
+        ship.vx = 0;
+        ship.vy = 0;
+        ship.angle = -Math.PI / 2;
+        ship.trail = [];
+        orbs = [];
+        asteroids = [];
+        popups = [];
+        particles = [];
+        initStars();
+        for (let i = 0; i < 3; i++) spawnOrb(true);
+        for (let i = 0; i < 3; i++) spawnAsteroid();
+      }
+
+      function startGame() {
+        resetGame();
+        gameState = STATE_PLAY;
+      }
+
+      function getCanvasPoint(clientX, clientY) {
+        const rect = canvas.getBoundingClientRect();
+        return {
+          x: ((clientX - rect.left) / rect.width) * W,
+          y: ((clientY - rect.top) / rect.height) * H
+        };
+      }
+
+      window.addEventListener("keydown", function (e) {
+        if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Space", " "].includes(e.key)) {
+          e.preventDefault();
+        }
+        keys[e.code] = true;
+        if (!isDemo && (e.code === "Space" || e.key === " ")) {
+          if (gameState !== STATE_PLAY) startGame();
+        }
+      });
+
+      window.addEventListener("keyup", function (e) {
+        keys[e.code] = false;
+      });
+
+      canvas.addEventListener("mousemove", function (e) {
+        if (isDemo || gameState !== STATE_PLAY) return;
+        const p = getCanvasPoint(e.clientX, e.clientY);
+        pointerX = p.x;
+        pointerY = p.y;
+        pointerActive = true;
+      });
+
+      canvas.addEventListener("mousedown", function () {
+        if (!isDemo && gameState !== STATE_PLAY) startGame();
+      });
+
+      canvas.addEventListener("touchstart", function (e) {
+        if (isDemo) return;
+        e.preventDefault();
+        if (gameState !== STATE_PLAY) {
+          startGame();
+          return;
+        }
+        const t = e.touches[0];
+        if (t) {
+          const p = getCanvasPoint(t.clientX, t.clientY);
+          pointerX = p.x;
+          pointerY = p.y;
+          pointerActive = true;
+        }
+      }, { passive: false });
+
+      canvas.addEventListener("touchmove", function (e) {
+        if (isDemo || gameState !== STATE_PLAY) return;
+        e.preventDefault();
+        const t = e.touches[0];
+        if (t) {
+          const p = getCanvasPoint(t.clientX, t.clientY);
+          pointerX = p.x;
+          pointerY = p.y;
+          pointerActive = true;
+        }
+      }, { passive: false });
+
+      function addBurst(x, y, color, count, speedMax) {
+        for (let i = 0; i < count; i++) {
+          const a = randRange(0, Math.PI * 2);
+          const sp = randRange(35, speedMax);
+          particles.push({
+            x,
+            y,
+            vx: Math.cos(a) * sp,
+            vy: Math.sin(a) * sp,
+            life: randRange(0.25, 0.5),
+            maxLife: 0.5,
+            r: randRange(2, 4.5),
+            color
+          });
+        }
+      }
+
+      function computeDemoSteer() {
+        let ax = 0;
+        let ay = 0;
+
+        let bestOrb = null;
+        let bestScore = Infinity;
+        for (let i = 0; i < orbs.length; i++) {
+          const o = orbs[i];
+          if (o.x < 35 || o.x > W - 35 || o.y < 35 || o.y > H - 35) continue;
+          const d = Math.hypot(o.x - ship.x, o.y - ship.y);
+          if (d < bestScore) {
+            bestScore = d;
+            bestOrb = o;
+          }
+        }
+        if (bestOrb) {
+          const dx = bestOrb.x - ship.x;
+          const dy = bestOrb.y - ship.y;
+          const d = Math.hypot(dx, dy) || 1;
+          ax += (dx / d) * 1.15;
+          ay += (dy / d) * 1.15;
+        } else {
+          const dx = W * 0.5 - ship.x;
+          const dy = H * 0.5 - ship.y;
+          const d = Math.hypot(dx, dy) || 1;
+          ax += (dx / d) * 0.5;
+          ay += (dy / d) * 0.5;
+        }
+
+        for (let i = 0; i < asteroids.length; i++) {
+          const a = asteroids[i];
+          const px = a.x + a.vx * 0.32;
+          const py = a.y + a.vy * 0.32;
+          const dx = ship.x - px;
+          const dy = ship.y - py;
+          const dist = Math.hypot(dx, dy) || 1;
+          const dangerR = a.r + ship.radius + 115;
+          if (dist < dangerR) {
+            const w = ((dangerR - dist) / dangerR);
+            const push = 3.8 * w * w;
+            ax += (dx / dist) * push;
+            ay += (dy / dist) * push;
+          }
+          const cdx = ship.x - a.x;
+          const cdy = ship.y - a.y;
+          const cdist = Math.hypot(cdx, cdy) || 1;
+          const immediateR = a.r + ship.radius + 75;
+          if (cdist < immediateR) {
+            const iw = (immediateR - cdist) / immediateR;
+            ax += (cdx / cdist) * (4.5 * iw);
+            ay += (cdy / cdist) * (4.5 * iw);
+          }
+        }
+
+        const margin = 80;
+        if (ship.x < margin) ax += ((margin - ship.x) / margin) * 2.2;
+        if (ship.x > W - margin) ax -= ((ship.x - (W - margin)) / margin) * 2.2;
+        if (ship.y < margin) ay += ((margin - ship.y) / margin) * 2.2;
+        if (ship.y > H - margin) ay -= ((ship.y - (H - margin)) / margin) * 2.2;
+
+        const mag = Math.hypot(ax, ay);
+        if (mag > 1) {
+          ax /= mag;
+          ay /= mag;
+        }
+        return { ax, ay };
+      }
+
+      function update(dt) {
+        for (let i = 0; i < stars.length; i++) {
+          const s = stars[i];
+          s.y += s.speed * dt;
+          if (s.y > H + 2) {
+            s.y = -2;
+            s.x = randRange(0, W);
+          }
+        }
+
+        if (redFlash > 0) redFlash = Math.max(0, redFlash - dt * 2.6);
+        if (shakeTime > 0) shakeTime = Math.max(0, shakeTime - dt);
+        if (gameState !== STATE_PLAY) return;
+
+        elapsed += dt;
+        if (invulnTimer > 0) invulnTimer = Math.max(0, invulnTimer - dt);
+
+        let moveX = 0;
+        let moveY = 0;
+        const accel = 1350;
+
+        if (isDemo) {
+          const steer = computeDemoSteer();
+          moveX = steer.ax;
+          moveY = steer.ay;
+        } else {
+          if (keys.ArrowLeft || keys.KeyA) moveX -= 1;
+          if (keys.ArrowRight || keys.KeyD) moveX += 1;
+          if (keys.ArrowUp || keys.KeyW) moveY -= 1;
+          if (keys.ArrowDown || keys.KeyS) moveY += 1;
+
+          if (moveX !== 0 || moveY !== 0) {
+            pointerActive = false;
+            const len = Math.hypot(moveX, moveY);
+            moveX /= len;
+            moveY /= len;
+          } else if (pointerActive) {
+            const dx = pointerX - ship.x;
+            const dy = pointerY - ship.y;
+            const dist = Math.hypot(dx, dy);
+            if (dist > 6) {
+              const strength = Math.min(dist / 60, 1);
+              moveX = (dx / dist) * strength;
+              moveY = (dy / dist) * strength;
+            }
+          }
+        }
+
+        ship.vx += moveX * accel * dt;
+        ship.vy += moveY * accel * dt;
+
+        const damping = Math.pow(0.018, dt);
+        ship.vx *= damping;
+        ship.vy *= damping;
+
+        const maxSpeed = 350;
+        const spd = Math.hypot(ship.vx, ship.vy);
+        if (spd > maxSpeed) {
+          ship.vx = (ship.vx / spd) * maxSpeed;
+          ship.vy = (ship.vy / spd) * maxSpeed;
+        }
+
+        ship.x += ship.vx * dt;
+        ship.y += ship.vy * dt;
+
+        const pad = 20;
+        if (ship.x < pad) { ship.x = pad; ship.vx *= -0.3; }
+        if (ship.x > W - pad) { ship.x = W - pad; ship.vx *= -0.3; }
+        if (ship.y < pad) { ship.y = pad; ship.vy *= -0.3; }
+        if (ship.y > H - pad) { ship.y = H - pad; ship.vy *= -0.3; }
+
+        if (spd > 18) {
+          ship.angle = Math.atan2(ship.vy, ship.vx);
+        }
+
+        ship.trail.push({
+          x: ship.x - Math.cos(ship.angle) * 14,
+          y: ship.y - Math.sin(ship.angle) * 14,
+          life: 0.28
+        });
+        for (let i = ship.trail.length - 1; i >= 0; i--) {
+          ship.trail[i].life -= dt;
+          if (ship.trail[i].life <= 0) ship.trail.splice(i, 1);
+        }
+
+        orbTimer -= dt;
+        const orbInterval = Math.max(0.75, 1.55 - elapsed * 0.018);
+        if (orbTimer <= 0 && orbs.length < 7) {
+          spawnOrb(false);
+          orbTimer = orbInterval;
+        }
+
+        asteroidTimer -= dt;
+        const astInterval = Math.max(0.45, 1.25 - elapsed * 0.02);
+        if (asteroidTimer <= 0 && asteroids.length < 14) {
+          spawnAsteroid();
+          asteroidTimer = astInterval;
+        }
+
+        for (let i = orbs.length - 1; i >= 0; i--) {
+          const o = orbs[i];
+          o.x += o.vx * dt;
+          o.y += o.vy * dt;
+          o.pulse += dt * 5;
+          if (o.x < -50 || o.x > W + 50 || o.y < -50 || o.y > H + 50) {
+            orbs.splice(i, 1);
+            continue;
+          }
+          if (Math.hypot(o.x - ship.x, o.y - ship.y) < o.r + ship.radius + 4) {
+            score += 10;
+            popups.push({ x: o.x, y: o.y - 8, text: "+10", life: 0.85, maxLife: 0.85 });
+            addBurst(o.x, o.y, "#fbbf24", 12, 160);
+            orbs.splice(i, 1);
+          }
+        }
+
+        for (let i = asteroids.length - 1; i >= 0; i--) {
+          const a = asteroids[i];
+          a.x += a.vx * dt;
+          a.y += a.vy * dt;
+          a.rot += a.rotSpeed * dt;
+          if (a.x < -90 || a.x > W + 90 || a.y < -90 || a.y > H + 90) {
+            asteroids.splice(i, 1);
+            continue;
+          }
+          if (invulnTimer <= 0 && Math.hypot(a.x - ship.x, a.y - ship.y) < a.r * 0.85 + ship.radius) {
+            lives -= 1;
+            invulnTimer = 1.4;
+            redFlash = 0.65;
+            shakeTime = 0.32;
+            shakeIntensity = 9;
+            addBurst(ship.x, ship.y, "#f87171", 18, 220);
+            asteroids.splice(i, 1);
+            if (lives <= 0) {
+              lives = 0;
+              if (isDemo) {
+                resetGame();
+                gameState = STATE_PLAY;
+              } else {
+                gameState = STATE_OVER;
+              }
+              return;
+            }
+          }
+        }
+
+        for (let i = popups.length - 1; i >= 0; i--) {
+          popups[i].y -= 36 * dt;
+          popups[i].life -= dt;
+          if (popups[i].life <= 0) popups.splice(i, 1);
+        }
+
+        for (let i = particles.length - 1; i >= 0; i--) {
+          const p = particles[i];
+          p.x += p.vx * dt;
+          p.y += p.vy * dt;
+          p.vx *= 0.94;
+          p.vy *= 0.94;
+          p.life -= dt;
+          if (p.life <= 0) particles.splice(i, 1);
+        }
+      }
+
+      function drawShip() {
+        for (let i = 0; i < ship.trail.length; i++) {
+          const t = ship.trail[i];
+          const a = Math.max(0, t.life / 0.28);
+          ctx.fillStyle = "rgba(34, 211, 238, " + (a * 0.45).toFixed(3) + ")";
+          ctx.beginPath();
+          ctx.arc(t.x, t.y, 2 + a * 4.5, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        if (invulnTimer > 0 && Math.floor(invulnTimer * 16) % 2 === 0) return;
+
+        ctx.save();
+        ctx.translate(ship.x, ship.y);
+        ctx.rotate(ship.angle);
+        ctx.shadowColor = "#22d3ee";
+        ctx.shadowBlur = 18;
+
+        ctx.fillStyle = "#06b6d4";
+        ctx.strokeStyle = "#a5f3fc";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(18, 0);
+        ctx.lineTo(-13, -11);
+        ctx.lineTo(-8, 0);
+        ctx.lineTo(-13, 11);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = "#ecfeff";
+        ctx.beginPath();
+        ctx.moveTo(9, 0);
+        ctx.lineTo(-4, -4.5);
+        ctx.lineTo(-4, 4.5);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+      }
+
+      function drawOrb(o) {
+        const pulseR = o.r + Math.sin(o.pulse) * 2.2;
+        ctx.save();
+        ctx.translate(o.x, o.y);
+        ctx.shadowColor = "#fbbf24";
+        ctx.shadowBlur = 20;
+
+        const grad = ctx.createRadialGradient(0, 0, 2, 0, 0, pulseR * 1.45);
+        grad.addColorStop(0, "#fef3c7");
+        grad.addColorStop(0.45, "#fbbf24");
+        grad.addColorStop(1, "rgba(245, 158, 11, 0)");
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(0, 0, pulseR * 1.45, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = "#fde68a";
+        ctx.beginPath();
+        ctx.arc(0, 0, o.r * 0.65, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+
+      function drawAsteroid(a) {
+        ctx.save();
+        ctx.translate(a.x, a.y);
+        ctx.rotate(a.rot);
+
+        ctx.fillStyle = "#475569";
+        ctx.strokeStyle = "#94a3b8";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        for (let i = 0; i < a.verts.length; i++) {
+          const v = a.verts[i];
+          if (i === 0) ctx.moveTo(v.x, v.y);
+          else ctx.lineTo(v.x, v.y);
+        }
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = "#334155";
+        for (let i = 0; i < a.craters.length; i++) {
+          const c = a.craters[i];
+          ctx.beginPath();
+          ctx.arc(c.x, c.y, c.r, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
+      }
+
+      function render() {
+        ctx.save();
+        if (shakeTime > 0) {
+          const sx = Math.sin(shakeTime * 75) * shakeIntensity * (shakeTime / 0.32);
+          const sy = Math.cos(shakeTime * 63) * shakeIntensity * (shakeTime / 0.32);
+          ctx.translate(sx, sy);
+        }
+
+        ctx.fillStyle = "#040712";
+        ctx.fillRect(-20, -20, W + 40, H + 40);
+
+        for (let i = 0; i < stars.length; i++) {
+          const s = stars[i];
+          ctx.fillStyle = "rgba(226, 232, 240, " + s.alpha.toFixed(2) + ")";
+          ctx.beginPath();
+          ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        for (let i = 0; i < orbs.length; i++) drawOrb(orbs[i]);
+        for (let i = 0; i < asteroids.length; i++) drawAsteroid(asteroids[i]);
+        if (gameState !== STATE_OVER) drawShip();
+
+        for (let i = 0; i < particles.length; i++) {
+          const p = particles[i];
+          ctx.globalAlpha = Math.max(0, p.life / p.maxLife);
+          ctx.fillStyle = p.color;
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.globalAlpha = 1;
+
+        ctx.font = "bold 20px 'DejaVu Sans Mono', monospace";
+        ctx.textAlign = "center";
+        for (let i = 0; i < popups.length; i++) {
+          const pop = popups[i];
+          ctx.globalAlpha = Math.max(0, pop.life / pop.maxLife);
+          ctx.fillStyle = "#fde047";
+          ctx.shadowColor = "#f59e0b";
+          ctx.shadowBlur = 10;
+          ctx.fillText(pop.text, pop.x, pop.y);
+        }
+        ctx.shadowBlur = 0;
+        ctx.globalAlpha = 1;
+        ctx.restore();
+
+        if (redFlash > 0) {
+          ctx.fillStyle = "rgba(239, 68, 68, " + (redFlash * 0.45).toFixed(3) + ")";
+          ctx.fillRect(0, 0, W, H);
+        }
+
+        ctx.font = "bold 22px 'DejaVu Sans Mono', monospace";
+        ctx.fillStyle = "#f8fafc";
+        ctx.textAlign = "left";
+        ctx.fillText("SCORE " + String(score).padStart(4, "0"), 22, 36);
+
+        ctx.textAlign = "right";
+        ctx.fillStyle = lives === 1 ? "#f87171" : "#38bdf8";
+        ctx.fillText("LIVES " + lives, W - 22, 36);
+
+        if (isDemo) {
+          ctx.font = "bold 13px 'DejaVu Sans Mono', monospace";
+          ctx.textAlign = "left";
+          ctx.fillStyle = "rgba(15, 23, 42, 0.78)";
+          ctx.fillRect(16, H - 38, 200, 24);
+          ctx.strokeStyle = "rgba(56, 189, 248, 0.5)";
+          ctx.lineWidth = 1;
+          ctx.strokeRect(16, H - 38, 200, 24);
+          ctx.fillStyle = "#7dd3fc";
+          ctx.fillText("DEMO — REAL GAMEPLAY", 24, H - 21);
+        }
+
+        if (gameState === STATE_START) {
+          ctx.fillStyle = "rgba(2, 6, 23, 0.68)";
+          ctx.fillRect(0, 0, W, H);
+          ctx.textAlign = "center";
+          ctx.fillStyle = "#38bdf8";
+          ctx.font = "bold 52px 'DejaVu Sans', sans-serif";
+          ctx.fillText("ORBIT DODGE", W * 0.5, H * 0.43);
+          ctx.fillStyle = "#e2e8f0";
+          ctx.font = "bold 20px 'DejaVu Sans Mono', monospace";
+          ctx.fillText("CLICK OR PRESS SPACE TO START", W * 0.5, H * 0.54);
+        } else if (gameState === STATE_OVER) {
+          ctx.fillStyle = "rgba(2, 6, 23, 0.74)";
+          ctx.fillRect(0, 0, W, H);
+          ctx.textAlign = "center";
+          ctx.fillStyle = "#f87171";
+          ctx.font = "bold 50px 'DejaVu Sans', sans-serif";
+          ctx.fillText("GAME OVER", W * 0.5, H * 0.40);
+          ctx.fillStyle = "#fde047";
+          ctx.font = "bold 26px 'DejaVu Sans Mono', monospace";
+          ctx.fillText("FINAL SCORE " + String(score).padStart(4, "0"), W * 0.5, H * 0.50);
+          ctx.fillStyle = "#e2e8f0";
+          ctx.font = "bold 18px 'DejaVu Sans Mono', monospace";
+          ctx.fillText("CLICK OR PRESS SPACE TO RESTART", W * 0.5, H * 0.60);
+        }
+      }
+
+      function loop(timestamp) {
+        if (!lastTimestamp) lastTimestamp = timestamp;
+        const rawDt = Math.min((timestamp - lastTimestamp) / 1000, 0.05);
+        lastTimestamp = timestamp;
+        const dt = isDemo ? (1 / 60) : (rawDt > 0 ? rawDt : 1 / 60);
+
+        update(dt);
+        render();
+        requestAnimationFrame(loop);
+      }
+
+      resetGame();
+      if (isDemo) {
+        gameState = STATE_PLAY;
+      }
+      requestAnimationFrame(loop);
+    });
+  </script>
+</body>
+</html>
